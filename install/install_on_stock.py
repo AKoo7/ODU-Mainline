@@ -1,0 +1,378 @@
+#!/usr/bin/env python3
+"""Install the JODU51740 mainline OpenWrt image onto a stock JODU51740.
+
+The stock firmware (QTI Linux 5.4.242-perf) exposes root telnet on port 23 over
+an IPv6 link-local address on bridge0 (no password). This script:
+  1. discovers the stock unit on the bench link (or uses STOCK_LL),
+  2. uploads the payload over that telnet shell (base64, no network changes),
+  3. stores zImage in the stock rootfs (/usr/lib/jodu_autokexec/zImage) and the
+     small artifacts in /data/jodu_autokexec/,
+  4. adds a one-line hook to /data/rjiledc/scripts/start_app.sh,
+  5. enables auto-kexec (attempts=0, max=3).
+
+Nothing in the bootloader or in boot/modem/misc partitions is written when
+installing. The only flash writes are /data (usrfs), a new directory in the
+stock rootfs, and the /data hook file. Reboot (or pass --reboot) to boot mainline.
+
+Usage:
+  ./install_on_stock.py --iface eth0 --reboot
+  STOCK_LL=fe80::... ./install_on_stock.py --iface eth0 --reboot
+"""
+import argparse
+import base64
+import hashlib
+import os
+import re
+import select
+import socket
+import subprocess
+import sys
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+P = os.path.join(ROOT, "payload")
+
+HOOK_LINE = ("[ -x /data/jodu_autokexec/autokexec.sh ] && "
+             "( /bin/sh /data/jodu_autokexec/autokexec.sh "
+             ">>/data/jodu_autokexec/last.log 2>&1 & )")
+SMALL_FILES = [("dtb", "dtb", "644"),
+               ("kexec_odu.ko", "kexec_odu.ko", "644"),
+               ("qmiraw", "qmiraw", "755"),
+               ("autokexec.sh", "autokexec.sh", "755")]
+
+
+def md5(path):
+    h = hashlib.md5()
+    with open(path, "rb") as f:
+        for b in iter(lambda: f.read(1 << 20), b""):
+            h.update(b)
+    return h.hexdigest()
+
+
+def run(cmd):
+    return subprocess.run(cmd, capture_output=True, text=True)
+
+
+class Telnet:
+    def __init__(self, sock):
+        self.s = sock
+        self.echo_off = False
+        self.counter = 0
+
+    def pump(self, t):
+        r, _, _ = select.select([self.s], [], [], t)
+        if not r:
+            return b""
+        try:
+            return self.s.recv(65536)
+        except Exception:
+            return b""
+
+    def read(self, maxt=3.0, until=b"# "):
+        buf = b""
+        end = time.time() + maxt
+        while time.time() < end:
+            d = self.pump(0.15)
+            if d:
+                buf += d
+                if until and buf.endswith(until):
+                    break
+        return buf
+
+    def read_marker(self, tag, maxt=10.0):
+        if isinstance(tag, str):
+            tag = tag.encode()
+        buf = b""
+        end = time.time() + maxt
+        while time.time() < end:
+            d = self.pump(0.15)
+            if d:
+                buf += d
+                if tag in buf:
+                    break
+        return buf
+
+    def sh(self, cmd, wait=2.0, until=b"# "):
+        if not self.echo_off:
+            self.s.sendall((cmd + "\n").encode())
+            return self.read(wait, until)
+        self.counter += 1
+        tag = "ZQ%04d" % self.counter
+        self.s.sendall((cmd + "\necho " + tag + "\n").encode())
+        out = self.read_marker(tag.encode(), wait)
+        self.pump(0.05)
+        return out
+
+    def text(self, cmd, wait=2.0):
+        out = self.sh(cmd, wait)
+        return out.decode("utf-8", "replace")
+
+    def disable_echo(self):
+        # Echo is on while we interact with the stock prompt.  Turn it off
+        # and wait until the echoed command + prompt have drained.
+        self.s.sendall(b"stty -echo 2>/dev/null\n")
+        time.sleep(0.3)
+        self.pump(1.0)
+        self.echo_off = True
+
+    def transfer(self, local, remote, mode="644", chunk=4000):
+        data = open(local, "rb").read()
+        b64 = base64.b64encode(data).decode()
+        self.s.settimeout(45)
+        if not self.echo_off:
+            self.disable_echo()
+        self.sh("rm -f %s.b64" % remote, 3)
+        nchunks = (len(b64) + chunk - 1) // chunk
+        t0 = time.time()
+        for i in range(0, len(b64), chunk):
+            self.s.sendall(("printf '%%s' '%s' >> %s.b64\n" %
+                            (b64[i:i + chunk], remote)).encode())
+            self.pump(0.002)
+            if (i // chunk) % 200 == 0:
+                self.pump(0.01)
+        out = self.sh("base64 -d %s.b64 > %s; rm -f %s.b64; chmod %s %s; "
+                      "stat -c %%s %s; md5sum %s" %
+                      (remote, remote, remote, mode, remote, remote, remote),
+                      30)
+        text = out.decode("utf-8", "replace")
+        need = md5(local)
+        line = ""
+        for ln in text.splitlines():
+            if need in ln:
+                line = ln.strip()
+                break
+        if not line:
+            raise SystemExit("upload verify FAILED for %s (want md5 %s):\n%s"
+                             % (remote, need, text[-400:]))
+        print("  uploaded %-14s %8d B  md5 %s  (%.1fs, %d chunks)" %
+              (os.path.basename(local), len(data), need,
+               time.time() - t0, nchunks))
+
+
+def ll_neighbors(iface):
+    r = run(["ip", "-6", "neigh", "show", "dev", iface])
+    out = []
+    for line in r.stdout.splitlines():
+        p = line.split()
+        if not p or not p[0].startswith("fe80"):
+            continue
+        if "FAILED" in line or "INCOMPLETE" in line:
+            continue
+        out.append(p[0])
+    return out
+
+
+def connect_ll(addr, ifindex, port=23, t=2.5):
+    s = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+    s.settimeout(t)
+    try:
+        s.connect((addr, port, 0, ifindex))
+        return s
+    except Exception:
+        s.close()
+        return None
+
+
+def try_stock(addr, ifindex, serial_filter=None):
+    s = connect_ll(addr, ifindex)
+    if not s:
+        return None
+    t = Telnet(s)
+    time.sleep(0.3)
+    t.pump(0.5)
+    t.s.sendall(b"\n")
+    out = t.read(2.0)
+    if b"#" not in out and b"$" not in out:
+        # stock telnetd can take a moment to present its shell
+        time.sleep(0.5)
+        t.s.sendall(b"\n")
+        out = t.read(2.0)
+    if b"#" not in out and b"/ #" not in out:
+        s.close()
+        return None
+    txt = t.text("echo ZMARK; uname -a; cat /proc/cmdline; echo ZEND", 3.0)
+    if "5.4.242" not in txt or "root=ubi0:rootfs" not in txt:
+        s.close()
+        return None
+    m = re.search(r"androidboot\.serialno=(\w+)", txt)
+    serial = m.group(1) if m else "?"
+    if serial_filter and serial != serial_filter:
+        s.close()
+        return None
+    return t, serial
+
+
+def find_stock(args):
+    if args.ll:
+        cands = [args.ll]
+    else:
+        # Populate the neighbor cache; retry a few times (stock may still be
+        # finishing IPv6 setup right after boot).
+        cands = []
+        for _ in range(4):
+            run(["ping", "-6", "-c", "2", "-W", "1", "-I", args.iface, "ff02::1"])
+            time.sleep(0.5)
+            cands = ll_neighbors(args.iface)
+            if cands:
+                break
+        # Also try the last address found by jodu_ctl.py, if any.
+        try:
+            prev = open("/tmp/jodu_stock_ll").read().strip()
+            if prev and prev not in cands:
+                cands.append(prev)
+        except Exception:
+            pass
+    ifindex = socket.if_nametoindex(args.iface)
+    for addr in cands:
+        r = try_stock(addr, ifindex, args.serial)
+        if r:
+            return addr, r[0], r[1]
+    raise SystemExit(
+        "ERROR: no stock JODU51740 telnet shell found on %s.\n"
+        "  Candidates tried: %s\n"
+        "  Requirements: stock is booted, IPv6 link-local enabled on %s\n"
+        "  (e.g. sudo ip -6 addr add fe80::1/64 dev %s scope link), and the\n"
+        "  router is on that L2.  Or pass STOCK_LL=fe80::... explicitly."
+        % (args.iface, cands, args.iface, args.iface))
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--iface", default=os.environ.get("IFACE", ""),
+                    help="host Ethernet interface on the router L2 (required; or set IFACE)")
+    ap.add_argument("--ll", default=os.environ.get("STOCK_LL", ""))
+    ap.add_argument("--serial", default=os.environ.get("STOCK_SERIAL", ""),
+                    help="optional stock serial filter (default: any JODU51740)")
+    ap.add_argument("--reboot", action="store_true",
+                    help="reboot the stock router after installing")
+    args = ap.parse_args()
+    if not args.iface:
+        raise SystemExit("ERROR: pass --iface <host-eth> (or set IFACE=<host-eth>)")
+
+    if not os.path.exists("/sys/class/net/" + args.iface):
+        raise SystemExit("ERROR: interface %s not found (use --iface)" % args.iface)
+    r = run(["ip", "-6", "addr", "show", "dev", args.iface, "scope", "link"])
+    if "inet6" not in r.stdout:
+        raise SystemExit(
+            "ERROR: %s has no IPv6 link-local address.\n"
+            "Add one first, e.g.:\n"
+            "  sudo ip -6 addr add fe80::1/64 dev %s scope link"
+            % (args.iface, args.iface))
+
+    print("== 1. Discovering stock JODU51740 via IPv6 link-local telnet")
+    addr, t, serial = find_stock(args)
+    print("  stock shell: [%s]:23  serial=%s" % (addr, serial))
+
+    print("== 2. Checking stock payload state and free space")
+    print(t.text("echo STOCK_SSH_OK; uname -a; df -Pk / /data | "
+                 "grep -E 'Filesystem|ubi'; test -d /data && echo DATA_OK; "
+                 "ls -la /data/rjiledc/scripts/start_app.sh", 4).strip())
+
+    expected = {}
+    for name, _, _ in SMALL_FILES:
+        expected[name] = md5(os.path.join(P, name))
+    expected["zImage"] = md5(os.path.join(P, "zImage"))
+
+    print("== 3. Uploading small artifacts to /data/jodu_autokexec")
+    t.sh("mkdir -p /data/jodu_autokexec && chmod 755 /data/jodu_autokexec", 1.5)
+    for name, remote, mode in SMALL_FILES:
+        t.sh("rm -f /data/jodu_autokexec/%s" % remote, 1.0)
+        t.transfer(os.path.join(P, name), "/data/jodu_autokexec/" + remote, mode)
+
+    print("== 4. Installing /usr/lib/jodu_autokexec/zImage")
+    # Stage in /tmp (tmpfs, ~90 MB): the rootfs has only ~12 MB free, so the
+    # base64 transfer (~14 MB) cannot live on the rootfs while decoding.
+    t.transfer(os.path.join(P, "zImage"), "/tmp/zImage.upload", "644")
+    t.sh("mount -o remount,rw /", 2.0)
+    try:
+        t.sh("mkdir -p /usr/lib/jodu_autokexec", 1.0)
+        t.sh("rm -f /usr/lib/jodu_autokexec/zImage; sync", 3.0)
+        t.sh("cp -f /tmp/zImage.upload /usr/lib/jodu_autokexec/zImage && "
+             "rm -f /tmp/zImage.upload", 10.0)
+        out = t.text("md5sum /usr/lib/jodu_autokexec/zImage", 4.0)
+        if expected["zImage"] not in out:
+            raise SystemExit("ERROR: zImage md5 mismatch after copy to rootfs")
+        t.sh("sync", 3.0)
+    finally:
+        t.sh("mount -o remount,ro /", 2.0)
+        print("  rootfs ro check:",
+              t.text("grep ' / ' /proc/mounts | head -1", 2.0).strip())
+
+    print("== 5. Adding persistent hook to /data/rjiledc/scripts/start_app.sh")
+    # Fetch original as base64 to avoid shell quoting issues.
+    t.s.sendall(b"base64 /data/rjiledc/scripts/start_app.sh; echo ZFILEEND\n")
+    raw = b""
+    end = time.time() + 6
+    while time.time() < end:
+        d = t.pump(0.2)
+        if d:
+            raw += d
+        if b"ZFILEEND" in raw:
+            break
+    txt = raw.decode("utf-8", "replace")
+    # Strip echoed command line, if present
+    if txt.startswith("base64 "):
+        txt = txt.split("\n", 1)[-1]
+    b64part = []
+    for line in txt.splitlines():
+        line = line.strip()
+        if line == "ZFILEEND" or line.startswith("/ #"):
+            break
+        if re.fullmatch(r"[A-Za-z0-9+/=]+", line):
+            b64part.append(line)
+    if not b64part:
+        raise SystemExit("ERROR: could not read /data/rjiledc/scripts/start_app.sh")
+    orig = base64.b64decode("".join(b64part))
+
+    if b"jodu_autokexec/autokexec.sh" in orig:
+        print("  hook already present in start_app.sh; leaving unchanged")
+    else:
+        lines = orig.split(b"\n")
+        if lines and lines[0].startswith(b"#!"):
+            new = b"\n".join([lines[0], HOOK_LINE.encode()] + lines[1:])
+        else:
+            new = HOOK_LINE.encode() + b"\n" + orig
+        # Backup original once, then write replacement via base64.
+        t.sh("test -e /data/jodu_autokexec/start_app.sh.orig || "
+             "cp -p /data/rjiledc/scripts/start_app.sh "
+             "/data/jodu_autokexec/start_app.sh.orig", 1.5)
+        nb64 = base64.b64encode(new).decode()
+        t.sh("printf '%%s' '%s' | base64 -d > /data/rjiledc/scripts/start_app.sh"
+             % nb64, 2.0)
+        t.sh("chmod 775 /data/rjiledc/scripts/start_app.sh", 1.0)
+        chk = t.text("grep -c jodu_autokexec /data/rjiledc/scripts/start_app.sh", 2.0)
+        if "1" not in chk and "2" not in chk:
+            raise SystemExit("ERROR: hook line not present after update")
+        print("  hook installed (original backed up to "
+              "/data/jodu_autokexec/start_app.sh.orig)")
+
+    print("== 6. Writing state files and verifying")
+    t.sh("printf '0\\n' > /data/jodu_autokexec/attempts; "
+         "printf '3\\n' > /data/jodu_autokexec/max; "
+         "chmod 644 /data/jodu_autokexec/attempts /data/jodu_autokexec/max", 1.5)
+    out = t.text("md5sum /usr/lib/jodu_autokexec/zImage "
+                 "/data/jodu_autokexec/dtb /data/jodu_autokexec/kexec_odu.ko "
+                 "/data/jodu_autokexec/qmiraw /data/jodu_autokexec/autokexec.sh", 4.0)
+    print(out.strip())
+    for name, want in expected.items():
+        if want not in out:
+            raise SystemExit("ERROR: final md5 verification failed for %s" % name)
+    t.sh(": > /data/jodu_autokexec/enabled; chmod 644 /data/jodu_autokexec/enabled; "
+         "sync; echo ENABLED_OK", 2.0)
+    print("== Installed and enabled.")
+
+    if args.reboot:
+        print("== 7. Rebooting stock router; it should auto-kexec ~55-75 s into boot.")
+        try:
+            t.s.sendall(b"sync; reboot\n")
+            time.sleep(1)
+        except Exception:
+            pass
+    else:
+        print("== Reboot the stock router now (sync; reboot) to boot mainline.")
+    t.s.close()
+
+
+if __name__ == "__main__":
+    main()

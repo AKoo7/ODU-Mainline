@@ -1,0 +1,12 @@
+b1b876a6ae45cbfaf424da32fe696028  GUIDE.md
+fdf7db3676acfcd452d4e376970bef7d  install/disable_from_stock.py
+02ba1940acb6884941e9870120c0463d  install/install_on_stock.py
+6022dd3c5d0db1aa438d376c49cbc5ef  install/verify_mainline.sh
+897316929176464ebc9ad085f31e7284  payload/attempts
+bc8649efa8121462d86a938b0302518c  payload/autokexec.sh
+01338e9f91dded4a3ed4b3c47b30056e  payload/dtb
+d41d8cd98f00b204e9800998ecf8427e  payload/enabled
+85cdb382d9939c388d1e4bee38553b6c  payload/kexec_odu.ko
+6d7fce9fee471194aa8b5b6e47267f03  payload/max
+7a9e93036f6194b67412937c9df4cc88  payload/qmiraw
+4be5dfaf7e3baf5bc57c4dfbd08d81be  payload/zImage
