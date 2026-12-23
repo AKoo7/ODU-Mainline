@@ -10,3 +10,4 @@ d41d8cd98f00b204e9800998ecf8427e  payload/enabled
 6d7fce9fee471194aa8b5b6e47267f03  payload/max
 7a9e93036f6194b67412937c9df4cc88  payload/qmiraw
 4be5dfaf7e3baf5bc57c4dfbd08d81be  payload/zImage
+b2b9107418e5ce5bdf5e8b0bddc4c168  README.md
