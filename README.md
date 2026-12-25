@@ -70,7 +70,15 @@ install/
   disable_from_stock.py       host script: catch early stock boot and disable auto-kexec
   kexec_from_stock_jodu51741.sh
                               on-stock one-shot RAM-only kexec helper for JODU51741
+docs/
+  luci-status-jodu51741.png   LuCI Status page screenshot (JODU51741 mainline)
 ```
+
+### Screenshot
+
+JODU51741 running mainline OpenWrt 6.18.68 — LuCI Status page:
+
+![JODU51741 LuCI status page](docs/luci-status-jodu51741.png)
 
 ### Payload checksums
 
