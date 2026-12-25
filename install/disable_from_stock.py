@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Disable JODU51740/JODU51741 stock auto-kexec and stay on stock.
+"""Disable JODU51740/JODU51741/JODU51642 stock auto-kexec and stay on stock.
 
 Reboot the mainline system, then run this script immediately. It catches the
 stock telnet shell during the early boot window (~7-15 s uptime), removes
 /data/jodu_autokexec/enabled, kills a hook that may already have started, and
 reconnects if the stock network reconfigures mid-boot.  The stock boot then
-stays on stock.  Works for both JODU51740 and JODU51741 (the state files and
-hook are shared).
+stays on stock.  Works for all supported models (JODU51740, JODU51741, JODU51642; the state
+files and hook are shared).
 
 Usage:
   # on the bench host

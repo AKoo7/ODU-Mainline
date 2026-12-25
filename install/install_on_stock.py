@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install a mainline OpenWrt 6.18 image onto a stock JODU51740 or JODU51741.
+"""Install a mainline OpenWrt 6.18 image onto a stock JODU51740, JODU51741 or JODU51642.
 
 The stock firmware (QTI Linux 5.4.242-perf) exposes root telnet on port 23 over
 an IPv6 link-local address on bridge0 (no password). This script:
@@ -7,8 +7,9 @@ an IPv6 link-local address on bridge0 (no password). This script:
   2. uploads the payload over that telnet shell (base64, no network changes),
   3. stores zImage in the stock rootfs (/usr/lib/jodu_autokexec/zImage) and the
      small artifacts in /data/jodu_autokexec/,
-     (JODU51741: the 15.2 MB zImage is placed in rootfs, /data, or split across
-     both depending on free space, with /data/jodu_autokexec/zimage.list)
+     (JODU51741/JODU51642: the 15.2 MB zImage is placed in rootfs, /data, or
+     split across both depending on free space, with
+     /data/jodu_autokexec/zimage.list)
   4. adds a one-line hook to /data/rjiledc/scripts/start_app.sh,
   5. enables auto-kexec (attempts=0, max=3).
 
@@ -19,6 +20,7 @@ stock rootfs, and the /data hook file. Reboot (or pass --reboot) to boot mainlin
 Usage:
   ./install_on_stock.py --iface eth0 --reboot                       # JODU51740
   ./install_on_stock.py --iface eth0 --model jodu51741 --reboot     # JODU51741
+  ./install_on_stock.py --iface eth0 --model jodu51642 --reboot     # JODU51642
   STOCK_LL=fe80::... ./install_on_stock.py --iface eth0 --reboot
 """
 import argparse
@@ -58,6 +60,15 @@ MODELS = {
                         ("autokexec.sh", "autokexec.sh", "755")],
         "zimage": "zImage",
         # 15.2 MB zImage: rootfs if it fits, else /data, else split across both
+        "zimage_layout": "auto",
+    },
+    "jodu51642": {
+        "payload": os.path.join(P, "jodu51642"),
+        "small_files": [("dtb", "dtb", "644"),
+                        ("kexec_odu.ko", "kexec_odu.ko", "644"),
+                        ("autokexec.sh", "autokexec.sh", "755")],
+        "zimage": "zImage",
+        # 15.2 MB zImage: same auto placement/split layout as JODU51741
         "zimage_layout": "auto",
     },
 }
@@ -310,11 +321,11 @@ def install_zimage_rootfs(t, local, remote="/usr/lib/jodu_autokexec/zImage"):
 
 
 def install_zimage_auto(t, local, exp_md5):
-    """JODU51741: 15.2 MB zImage does not fit the 48_S rootfs alone.
+    """JODU51741/JODU51642: 15.2 MB zImage may not fit the stock rootfs alone.
 
     Pick rootfs, /data, or split across both (1 MiB-aligned dd split) based on
     free space, verify the result md5, and record part paths in
-    /data/jodu_autokexec/zimage.list (read by the JODU51741 autokexec.sh).
+    /data/jodu_autokexec/zimage.list (read by the model's autokexec.sh).
     """
     size = os.path.getsize(local)
     t.transfer(local, "/tmp/zImage.upload", "644")
@@ -342,11 +353,12 @@ def install_zimage_auto(t, local, exp_md5):
                 plan = ("split_root_first", p_root)
     if plan is None:
         raise SystemExit(
-            "ERROR: not enough free space on the stock JODU51741 flash for the "
+            "ERROR: not enough free space on the stock JODU flash for the "
             "%d KiB zImage (rootfs available ~%d KiB, /data ~%d KiB).\n"
             "       Free space first (e.g. remove unneeded files in /data) or "
             "use the RAM-only kexec flow in the guide "
-            "(install/kexec_from_stock_jodu51741.sh)." %
+            "(install/kexec_from_stock_jodu51741.sh or "
+            "install/kexec_from_stock_jodu51642.sh)." %
             (need_k, root_k, data_k))
 
     t.sh("mount -o remount,rw /", 2.0)

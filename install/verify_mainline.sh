@@ -1,5 +1,5 @@
 #!/bin/bash
-# Verify that the JODU51740 / JODU51741 came up in mainline OpenWrt after the
+# Verify that the JODU51740 / JODU51741 / JODU51642 came up in mainline OpenWrt after the
 # auto-kexec. Run from the bench host.
 #   ./verify_mainline.sh
 #   MAIN_HOST=fe80::...%eth0 ./verify_mainline.sh
@@ -47,4 +47,5 @@ echo "== reachable checks"
 echo "OK if uname says OpenWrt 6.18.68 and /tmp/akmark.log has no error"
 echo "JODU51740: expect model Jio JODU51740 ..., WAN IPv6 + 464xlat CLAT IPv4"
 echo "JODU51741: expect model JODU51741 ..., WAN IPv4 192.0.0.2/27 via 192.0.0.1 + IPv6"
+echo "JODU51642: expect model JODU51642 ..., WAN IPv6 on rmnet_data0 + CLAT IPv4 192.0.0.2/27 via 192.0.0.1 (eSIM; IPv4 traffic experimental)"
 '

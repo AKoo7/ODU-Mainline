@@ -1,13 +1,18 @@
 33d5eeee876d1be822e166d8d03b710f  ./docs/luci-status-jodu51741.png
-ab62ff6b7aaa87c925ceee5fc1f18719  ./install/disable_from_stock.py
-1aaa993dd3c0675b180c73105dd4c253  ./install/install_on_stock.py
+258ddc496c924413959828f4fba769cc  ./install/disable_from_stock.py
+23eec8c351e3a0b4d8d9c9897d5ac9e4  ./install/install_on_stock.py
+549f84977b8f35a4f9b91b8f90fe0600  ./install/kexec_from_stock_jodu51642.sh
 26f90771ee83460580d92b522e0b9f7b  ./install/kexec_from_stock_jodu51741.sh
-3bee8994a9931476f71829f579be3e37  ./install/verify_mainline.sh
+b73d1ff256b14b8d5520d1cc7ba94ff4  ./install/verify_mainline.sh
 0bc3e06553bb46ab7b7690d8ec3b42f6  ./LICENSE
 897316929176464ebc9ad085f31e7284  ./payload/attempts
 bc8649efa8121462d86a938b0302518c  ./payload/autokexec.sh
 5515fae8fc78c4955cab2fa621591f60  ./payload/dtb
 d41d8cd98f00b204e9800998ecf8427e  ./payload/enabled
+77fca04e966d61e2500f9b2e2511023d  ./payload/jodu51642/autokexec.sh
+856a0ba4d3405d673635d329599c975d  ./payload/jodu51642/dtb
+341b476ee63a01bc674bad11e33e3d9f  ./payload/jodu51642/kexec_odu.ko
+745199af6c2d2e87b8fe8a31a823f0d3  ./payload/jodu51642/zImage
 2015c912e32aba4280653d7de5466ac6  ./payload/jodu51741/autokexec.sh
 bba8fb1bc0461ca20b23f27535abcf78  ./payload/jodu51741/dtb
 341b476ee63a01bc674bad11e33e3d9f  ./payload/jodu51741/kexec_odu.ko
@@ -16,4 +21,4 @@ bba8fb1bc0461ca20b23f27535abcf78  ./payload/jodu51741/dtb
 6d7fce9fee471194aa8b5b6e47267f03  ./payload/max
 7a9e93036f6194b67412937c9df4cc88  ./payload/qmiraw
 b41e539de0207904688c2b87b4c6c297  ./payload/zImage
-b1e57284b5d1d495f749943b8187a523  ./README.md
+05f561a83c698e0c72b97ceee4a319f6  ./README.md
